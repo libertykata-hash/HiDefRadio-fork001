@@ -9,6 +9,8 @@
     <string name="tune_up">Tune up</string>
     <!-- 9e: %1$s = the range of your FM band, e.g. "87.5–108.0" -->
     <string name="bad_frequency">Enter FM %1$s MHz, or AM %2$s kHz (%3$d kHz steps)</string>
+    <!-- 96: the weather band is FM only and has no AM text -->
+    <string name="bad_frequency_weather">Weather band: type a frequency from 162.400 to 162.550 MHz in 25 kHz steps (e.g. 162.55).</string>
 
     <!-- Milestone 9b step 3b: renaming a program (long-press its button) -->
     <string name="rename_title">Rename %1$s</string>
@@ -259,6 +261,7 @@
 
     <string-array name="band_names">
         <item>Americas (FM 87.75–107.9 MHz, 0.2 steps · AM 530–1700 kHz, 10 steps)</item>
+        <item>Weather (162.400–162.550 MHz, 25 kHz steps · HD/RDS off) - Americas only</item>
         <item>Europe and most of the world (FM 87.5–108.0, 0.1 · AM 531–1602, 9)</item>
         <item>Japan (FM 76.0–99.0, 0.1 · AM 531–1602, 9)</item>
         <item>Brazil (FM 76.1–107.9, 0.2 · AM 530–1700, 10)</item>
@@ -266,6 +269,7 @@
     <!-- Must match FmBand.key, in the same order as band_names -->
     <string-array name="band_keys" translatable="false">
         <item>americas</item>
+        <item>weather</item>
         <item>world</item>
         <item>japan</item>
         <item>brazil</item>

@@ -129,6 +129,12 @@ object Settings {
     fun band(context: Context): FmBand =
         FmBand.fromKey(prefs(context).getString(KEY_BAND, null))
 
+    /** 96: is the weather band selected? (It is an option of the Americas.) */
+    fun weatherBand(context: Context): Boolean = band(context) == FmBand.WEATHER
+
+    /** 96: is this frequency in the weather band? */
+    fun isWeatherBand(context: Context, hz: Int): Boolean = FmBand.isWeatherBand(hz)
+
     /**
      * M10a: stop the radio after it has been paused (or taken over by another
      * app) for this many minutes. 0 = never. Default 5 (must match settings.xml).
@@ -150,8 +156,10 @@ object Settings {
      * own blend - so AM follows the setting like FM. Kept as a function of the frequency so the
      * two places that ask (RadioService) don't change if a band ever needs its own rule again.
      */
-    @Suppress("UNUSED_PARAMETER")
-    fun audioSourceFor(context: Context, freqHz: Int): Int = audioSource(context)
+    fun audioSourceFor(context: Context, freqHz: Int): Int =
+        // 96: the weather band has no HD, so always play the analog audio even if
+        // the user picked "Digital only" or "Auto".
+        if (FmBand.isWeatherBand(freqHz)) SOURCE_ANALOG else audioSource(context)
 
     /**
      * Build 19: the analog AM audio bandwidth in Hz, for RadioEngine.setAmBandwidthNative().

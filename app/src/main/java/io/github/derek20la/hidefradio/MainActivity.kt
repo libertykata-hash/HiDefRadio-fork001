@@ -427,7 +427,7 @@ class MainActivity : AppCompatActivity() {
         input.setSingleLine()
         input.inputType = InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_DECIMAL
         input.imeOptions = EditorInfo.IME_ACTION_GO
-        input.filters = arrayOf<InputFilter>(InputFilter.LengthFilter(6))   // "101.1", 9i: "87.75", 9c: "1260"
+        input.filters = arrayOf<InputFilter>(InputFilter.LengthFilter(7))   // "101.1", 9i: "87.75", 9c: "1260", 96: "162.425"
         input.setText(RadioService.formatMhz(shownFreqHz))
         input.setSelectAllOnFocus(true)
         input.hint = "101.1"
@@ -497,9 +497,9 @@ class MainActivity : AppCompatActivity() {
         val band = Settings.band(this)
         val hz = band.parseTyped(text)
         if (hz < 0) {
-            Toast.makeText(this, getString(R.string.bad_frequency, band.rangeText(),
-                                           band.amRangeText(), band.amStepKhz()),
-                           Toast.LENGTH_LONG).show()
+            val message = if (band == FmBand.WEATHER) getString(R.string.bad_frequency_weather)
+            else getString(R.string.bad_frequency, band.rangeText(), band.amRangeText(), band.amStepKhz())
+            Toast.makeText(this, message, Toast.LENGTH_LONG).show()
             return false
         }
         uiHandler.removeCallbacks(delayedTune)          // a typed value beats a pending ◀ ▶
@@ -542,12 +542,16 @@ class MainActivity : AppCompatActivity() {
             return
         }
         binding.vfdFreq.text = text.padStart(5, '!')
-        // 9i: "87.75" has its point one digit further left -> so must the dim
-        // unlit segments behind it ("88.88" instead of "888.8").
-        binding.vfdGhost.text = if (text.length - text.indexOf('.') == 3) "88.88" else "888.8"
+        // 9i/96: the dim copy behind the digits must have the point in the same place:
+        // "101.1"/"162.4" -> "888.8", "87.75" -> "88.88", "162.55" -> "888.88".
+        binding.vfdGhost.text = vfdGhost(text)
         binding.vfdUnit.setText(R.string.mhz)
         fitVfd()
     }
+
+    /** The dim copy behind the frequency: same characters, digits lit in dim. */
+    private fun vfdGhost(text: String): String =
+        text.joinToString("") { if (it.isDigit()) '8' else it.toString() }
 
     /**
      * Build 7: makes the frequency digits fit the display.
@@ -824,11 +828,14 @@ class MainActivity : AppCompatActivity() {
         val rdsMode = running && ((signal.station.isEmpty() && programs.isEmpty()) || otherAnalog)
 
         // Station: the call sign from the station, or the frequency until it arrives.
-        // M12: no HD name -> the name RDS gives.
+        // M12: no HD name -> the name RDS gives. 96: the weather band has no HD/RDS,
+        // so show the nearest weather transmitter (WXL93 on 162.550).
+        val weatherName = WeatherStations.callFor(this, freqHz)
+        val fallbackName = weatherName ?: FmBand.bandText(freqHz)
         binding.stationName.text = if (otherAnalog) {
-            signal.rdsName.ifEmpty { signal.hdSameCall }.ifEmpty { FmBand.bandText(freqHz) }
-        } else signal.station.ifEmpty {
-            signal.rdsName.ifEmpty { FmBand.bandText(freqHz) }                           // 9c: "1260 AM"
+            signal.rdsName.ifEmpty { signal.hdSameCall }.ifEmpty { fallbackName }
+        } else {
+            signal.station.ifEmpty { signal.rdsName.ifEmpty { fallbackName } }        // 9c: "1260 AM"
         }
 
         // Program: "HD1 · Adult Hits" (your name for it first, see 9b step 3b).
@@ -1231,6 +1238,14 @@ class MainActivity : AppCompatActivity() {
      */
     private fun stationRow(s: Signal): List<Pair<String, String>> {
         val freqHz = RadioService.instance?.freqHz ?: shownFreqHz
+        // 96: NOAA Weather Radio (the weather band has no FCC entry). The nearest
+        // transmitter on the tuned channel is the station, e.g. WXL93 on 162.550.
+        val weather = WeatherStations.nearest(this, freqHz)
+        if (weather != null) {
+            return listOf(
+                "Station" to "${weather.call} · ${weather.place}\nNOAA Weather Radio · ${FmBand.bandText(freqHz)}",
+            )
+        }
         // Whose call letters? The station you HEAR: where the HD belongs to another
         // station than the analog (Signal.otherHd), the analog's while the analog plays.
         val fromRds = listOf(s.rdsCall, s.hdSameCall).filter { it.isNotBlank() }

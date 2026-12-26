@@ -33,6 +33,9 @@ The same radio on the Mac: HD Radio and analog FM and AM from an RTL-SDR dongle,
 - **Analog FM in stereo** (with fork adjustments to FM handling), with a stereo-to-mono blend as the signal gets noisy, and **RDS / RBDS**: call letters, program type, RadioText, title and artist.
 - **Analog AM** with a synchronous detector, and **C-QUAM AM stereo**.
 - Band plans for the Americas, Europe and most of the world, Japan and Brazil.
+- **Weather band (Americas only):** 162.400–162.550 MHz in 25 kHz steps, analog FM
+  only (HD Radio and RDS off), with the nearest NOAA Weather Radio transmitter shown
+  (WXL93, Worcester MA, on 162.550).
 
 ### The blend
 

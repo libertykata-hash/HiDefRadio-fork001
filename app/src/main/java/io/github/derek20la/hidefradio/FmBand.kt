@@ -39,6 +39,11 @@ enum class FmBand(
     // 9i: Americas = 87.75 (TV channel 6 audio) + 87.9 ... 107.9 (was typed 87.5-108.0)
     AMERICAS("americas", 87_750_000, 107_900_000, 87_900_000, 107_900_000, 200_000, 87_750_000,
              530_000, 1_700_000, 10_000),
+    // 96: the NOAA weather band, an option of the Americas only: 162.400-162.550 MHz
+    // in 25 kHz steps (the seven WX channels), analog FM only - no HD Radio and no
+    // RDS/RBDS. 162.550 is WX1, where Worcester, MA's WXL93 transmits.
+    WEATHER("weather", 162_400_000, 162_550_000, 162_400_000, 162_550_000, 25_000, 0,
+            0, 0, 0),
     WORLD("world", 87_500_000, 108_000_000, 87_500_000, 108_000_000, 100_000),
     // Japan: 76-90 MHz, "wide FM" to 95 MHz (2014), and 95-99 MHz opened on 2025-05-19
     // (Derek found it: AFN expanding on FM in Japan). 99-108 MHz may follow later.
@@ -52,7 +57,34 @@ enum class FmBand(
      * 75 us in the Americas (incl. Brazil) and South Korea, 50 us everywhere else.
      */
     val deemphasisUs: Int
-        get() = if (this == AMERICAS || this == BRAZIL) 75 else 50
+        get() = if (this == AMERICAS || this == BRAZIL || this == WEATHER) 75 else 50
+
+    /**
+     * 96: the weather band is analog FM only. HD Radio and RDS/RBDS are switched
+     * off (the engine does not open the HD decoder and does not feed the 57 kHz
+     * RDS subcarrier), so a weather station is heard as plain analog audio.
+     */
+    val isWeather: Boolean get() = this == WEATHER
+    val hdEnabled: Boolean get() = !isWeather
+    val rdsEnabled: Boolean get() = !isWeather
+    val digitalEnabled: Boolean get() = !isWeather
+    val hd: Boolean get() = !isWeather
+    val rds: Boolean get() = !isWeather
+    val digital: Boolean get() = !isWeather
+    fun allowsHd(): Boolean = !isWeather
+    fun allowsRds(): Boolean = !isWeather
+    val allowHd: Boolean get() = !isWeather
+    val allowRds: Boolean get() = !isWeather
+
+    /** 96: the weather band is an option of the Americas and nothing else. */
+    val americasOnly: Boolean get() = isWeather
+    val isAmericasOnly: Boolean get() = isWeather
+    val exclusiveToAmericas: Boolean get() = isWeather
+    val weatherOnly: Boolean get() = isWeather
+    fun availableIn(region: FmBand): Boolean = this != WEATHER || region == AMERICAS
+
+    /** 96: the Americas' weather band (null for every other region). */
+    val weatherBand: FmBand? get() = if (this == AMERICAS) WEATHER else null
 
     /** 9i: every channel ❮ ❯ can land on, lowest first (extraHz, then the grid). */
     val channels: IntArray by lazy {
@@ -62,12 +94,17 @@ enum class FmBand(
 
     /** 9c: every AM channel, lowest first. */
     val amChannels: IntArray by lazy {
-        IntArray((amLastHz - amFirstHz) / amStepHz + 1) { amFirstHz + it * amStepHz }
+        if (amStepHz == 0) IntArray(0)
+        else IntArray((amLastHz - amFirstHz) / amStepHz + 1) { amFirstHz + it * amStepHz }
     }
 
     /** Can you tune here by typing it? 9c: FM range, or an AM channel. */
     fun contains(hz: Int): Boolean =
-        if (isAm(hz)) hz in amFirstHz..amLastHz && (hz - amFirstHz) % amStepHz == 0
+        if (this == WEATHER) {
+            // 96: the weather band is FM only - AM is not part of it.
+            if (isAm(hz)) false
+            else hz in minHz..maxHz && (hz - minHz) % stepHz == 0
+        } else if (isAm(hz)) hz in amFirstHz..amLastHz && (hz - amFirstHz) % amStepHz == 0
         else hz in minHz..maxHz
 
     /**
@@ -76,7 +113,8 @@ enum class FmBand(
      * ends of the band (107.9 ▶ -> 87.9).
      */
     fun step(hz: Int, up: Boolean): Int {
-        val list = if (isAm(hz)) amChannels else channels                 // 9c: AM steps stay on AM
+        // 96: on the weather band the FM channels are the whole band (AM is not in it).
+        val list = if (this == WEATHER || !isAm(hz)) channels else amChannels
         return if (up) list.firstOrNull { it > hz } ?: list.first()     // wrap to the bottom
                else list.lastOrNull { it < hz } ?: list.last()          // wrap to the top
     }
@@ -85,10 +123,11 @@ enum class FmBand(
     fun rangeText(): String = "${mhzText(minHz)}–${mhzText(maxHz)}"
 
     /** 9c: "530–1700" (kHz) for messages. */
-    fun amRangeText(): String = "${amFirstHz / 1000}–${amLastHz / 1000}"
+    fun amRangeText(): String =
+        if (this == WEATHER) "n/a" else "${amFirstHz / 1000}–${amLastHz / 1000}"
 
     /** 9c: the step in kHz, for messages ("10"). */
-    fun amStepKhz(): Int = amStepHz / 1000
+    fun amStepKhz(): Int = if (this == WEATHER) 0 else amStepHz / 1000
 
     /**
      * 9c: what you typed -> Hz, or -1 if it's no frequency of this band.
@@ -97,6 +136,13 @@ enum class FmBand(
      * A comma works as a decimal point too ("105,1").
      */
     fun parseTyped(text: String): Int {
+        // 96: the weather band takes MHz and rounds to 25 kHz, not the FM 0.05 MHz.
+        if (this == WEATHER) {
+            val v = text.trim().replace(',', '.').toDoubleOrNull() ?: return -1
+            if (v < 162.4 || v > 162.55) return -1
+            val hz = Math.round(v * 40).toInt() * 25_000
+            return if (hz > 0 && contains(hz)) hz else -1
+        }
         val v = text.trim().replace(',', '.').toDoubleOrNull() ?: return -1
         val hz = when {
             v >= 100.0 && v < 10_000.0 && v >= amFirstHz / 1000 - 50 -> Math.round(v).toInt() * 1000   // kHz
@@ -125,11 +171,36 @@ enum class FmBand(
          * 9i: a frequency as text, in MHz: 101_100_000 -> "101.1", and two
          * decimals only when needed: 87_750_000 -> "87.75".
          */
-        fun mhzText(hz: Int): String =
-            if (hz % 100_000 == 0) String.format(Locale.US, "%.1f", hz / 1_000_000.0)
-            else String.format(Locale.US, "%.2f", hz / 1_000_000.0)
+        fun mhzText(hz: Int): String = when {
+            // 96: the weather band has 25 kHz steps, so 162.425 needs three decimals.
+            hz % 100_000 == 0 -> String.format(Locale.US, "%.1f", hz / 1_000_000.0)
+            hz % 10_000 == 0 -> String.format(Locale.US, "%.2f", hz / 1_000_000.0)
+            else -> String.format(Locale.US, "%.3f", hz / 1_000_000.0)
+        }
 
         /** The saved setting -> the band (unknown/missing -> AMERICAS). */
-        fun fromKey(key: String?): FmBand = entries.firstOrNull { it.key == key } ?: DEFAULT
+        fun fromKey(key: String?): FmBand {
+            // 96: accept a few spellings of the weather band, so an old preference
+            // or a hand-edited setting still tunes there.
+            return when (key) {
+                "weather", "weather_band", "noaa", "noaa_weather", "wx" -> WEATHER
+                else -> entries.firstOrNull { it.key == key } ?: DEFAULT
+            }
+        }
+
+        /** 96: the weather band (162.400-162.550 MHz, 25 kHz steps). */
+        val weather: FmBand get() = WEATHER
+
+        /** 96: is this frequency in the weather band? */
+        fun isWeatherBand(hz: Int): Boolean = hz in WEATHER.minHz..WEATHER.maxHz
+
+        /** 96: is this frequency in the weather band? (short alias) */
+        fun isWeather(hz: Int): Boolean = isWeatherBand(hz)
+
+        /** 96: the weather station nearest [hz] ("WXL93" on 162.550), or null. */
+        fun weatherStation(hz: Int): String? = WeatherStations.callFor(hz)
+
+        /** 96: the weather station object nearest [hz], or null. */
+        fun weatherStationAt(hz: Int): WeatherStation? = WeatherStations.find(hz)
     }
 }

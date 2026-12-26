@@ -484,6 +484,9 @@ public:
         deemphUs = us;
         deemphA = (float)(1 - std::exp(-1.0 / (deemphUs * 1e-6 * AUDIO_RATE)));
     }
+    // 96: the weather band (162.4-162.55 MHz) is analog only: don't feed the 57 kHz
+    // RDS subcarrier at all, so no station name/PS/RT is decoded there.
+    void setWeatherBand(bool on) { weatherBand = on; }
 
     // Feed cu8 bytes (I,Q,I,Q,...). Audio appears in audioOut (append-only; caller clears).
     // A block at a time - each stage runs over the whole block before the next one
@@ -546,7 +549,7 @@ public:
             mpx -= offset;
             quiet.push(mpx);                                         // S-meter: noise in 60-100 kHz
             pll.push(mpx);                                           // always tracks the pilot (cheap)
-            rdsDec.push(mpx);                                        // RDS (57 kHz subcarrier)
+            if (!weatherBand) rdsDec.push(mpx);                // 96: weather band = no RDS decode
             // The L-R path runs while the pilot is there, stereo is wanted, and the blend
             // hasn't reached mono (then it's switched off - nothing to compute in mono).
             bool wantD = mode != STEREO_MONO && pll.locked();
@@ -625,6 +628,7 @@ private:
     QuietMeter quiet;                                                     // the S-meter
     PilotPll pll;                                                         // the stereo pilot
     rds::Decoder rdsDec{MPX_RATE};                                        // RDS / RBDS
+    bool weatherBand = false;                                           // 96: don't decode RDS there
     int mode = STEREO_AUTO;
     float stereo = 0, stereoTarget = 0, attackStep = 0, releaseStep = 0;
     long long framesOut = 0, fastUntil = 0;

@@ -90,6 +90,7 @@ data class Station(
 object Stations {
     private const val ASSET_FM = "stations/fm.txt"
     private const val ASSET_AM = "stations/am.txt"
+    private const val ASSET_WEATHER = "stations/weather.txt"
 
     // The last answers (the details row asks again every second). Under the lock.
     private val lock = Any()
@@ -105,8 +106,20 @@ object Stations {
     fun on(context: Context, hz: Int): List<Station>? = synchronized(lock) {
         if (hz == cachedHz) return cached
         val am = FmBand.isAm(hz)
+        val weather = FmBand.isWeather(hz)
         val found = try {
-            context.assets.open(if (am) ASSET_AM else ASSET_FM).bufferedReader().use { parse(it, am, key(hz)) }
+            when {
+                weather -> {
+                    val list = context.assets.open(ASSET_WEATHER).bufferedReader().use { reader ->
+                        WeatherStations.parse(reader, key(hz))
+                    }
+                    list.map { WeatherStations.toStation(it) }
+                }
+
+                am -> context.assets.open(ASSET_AM).bufferedReader().use { parse(it, true, key(hz)) }
+
+                else -> context.assets.open(ASSET_FM).bufferedReader().use { parse(it, false, key(hz)) }
+            }
         } catch (e: Exception) {
             return null
         }
@@ -121,9 +134,59 @@ object Stations {
      * a call licensed on this frequency counts ("WAVE" on 94.7: none).
      */
     fun find(context: Context, hz: Int, name: String): Station? {
+        // 96: in the weather band the station is the nearest transmitter, not an FCC
+        // entry (NOAA stations are not in the FCC list). The name may be a call or empty.
+        if (FmBand.isWeather(hz)) {
+            val ws = WeatherStations.find(context, hz) ?: return null
+            if (name.isBlank()) return WeatherStations.toStation(ws)
+            val wanted = words(name).map { it.uppercase() }
+            val known = WeatherStations.load(context).any { it.baseCall in wanted }
+            if (ws.baseCall in wanted || known) return WeatherStations.toStation(ws)
+            return null
+        }
         val list = on(context, hz) ?: return null
         for (word in words(name)) list.firstOrNull { it.baseCall == word }?.let { return it }
         return null
+    }
+
+    /** 96: the weather transmitter nearest [hz], whether or not a name was given. */
+    fun weatherStation(context: Context, hz: Int): Station? =
+        if (FmBand.isWeather(hz)) WeatherStations.nearest(context, hz)
+            ?.let { WeatherStations.toStation(it) } else null
+
+    /** 96: the weather station [hz] points at, matched by a call/name from RDS or HD. */
+    fun findWeather(context: Context, hz: Int, name: String): Station? {
+        if (!FmBand.isWeather(hz)) return null
+        val ws = WeatherStations.find(context, hz) ?: return null
+        if (name.isBlank()) return WeatherStations.toStation(ws)
+        val wanted = words(name).map { it.uppercase() }
+        val known = WeatherStations.load(context).any { it.baseCall in wanted }
+        return if (ws.baseCall in wanted || known) WeatherStations.toStation(ws) else null
+    }
+
+    /** 96: the weather station tuned to [hz] as a one-item list (null off the weather band). */
+    fun weatherOn(context: Context, hz: Int): List<Station>? =
+        if (FmBand.isWeather(hz)) WeatherStations.nearest(context, hz)
+            ?.let { listOf(WeatherStations.toStation(it)) } else null
+
+    // 96: context-free helpers for the built-in weather list (the asset is read by the
+    // versions above; the built-in list has the same WXL93 entry).
+    /** 96: the weather station nearest [hz], or null. */
+    fun weatherStation(hz: Int): Station? =
+        WeatherStations.nearest(hz)?.let { WeatherStations.toStation(it) }
+
+    /** 96: the weather station tuned to [hz] as a one-item list (null off band). */
+    fun weatherOn(hz: Int): List<Station>? =
+        if (FmBand.isWeather(hz)) WeatherStations.nearest(hz)
+            ?.let { listOf(WeatherStations.toStation(it)) } else null
+
+    /** 96: the weather station [hz] points at, matched by a call/name, or null. */
+    fun findWeather(hz: Int, name: String): Station? {
+        val ws = WeatherStations.find(hz) ?: return null
+        if (name.isBlank()) return WeatherStations.toStation(ws)
+        val wanted = words(name).map { it.uppercase() }
+        return if (ws.baseCall in wanted || WeatherStations.stations.any { it.baseCall in wanted })
+            WeatherStations.toStation(ws) else null
     }
 
     /**
@@ -133,6 +196,15 @@ object Stations {
      */
     fun elsewhere(context: Context, hz: Int, name: String): Station? = synchronized(lock) {
         val am = FmBand.isAm(hz)
+        if (FmBand.isWeather(hz)) {
+            // 96: NOAA calls are not in the FCC files; search the weather table.
+            for (word in words(name)) {
+                WeatherStations.load(context)
+                    .firstOrNull { it.baseCall == word }
+                    ?.let { return WeatherStations.toStation(it) }
+            }
+            return null
+        }
         for (word in words(name)) {
             if (word.length < 3) continue
             val cacheKey = (if (am) "AM " else "FM ") + word
@@ -157,6 +229,8 @@ object Stations {
      * "" = nobody; null = the list can't be read (the native code then works without it).
      */
     fun callsOn(context: Context, hz: Int): String? {
+        // 96: NOAA calls can have digits (WXL93), so they do not go through isUsCall.
+        if (FmBand.isWeather(hz)) return WeatherStations.calls()
         val list = on(context, hz) ?: return null
         return list.map { it.baseCall }.filter { isUsCall(it) }.distinct().joinToString(" ")
     }

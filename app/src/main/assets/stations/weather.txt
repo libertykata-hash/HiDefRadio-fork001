@@ -1,0 +1,5 @@
+# HiDef Radio weather station list - NOAA Weather Radio (public domain) - 162.400-162.550 MHz
+# @frequency in 10 kHz, then call|service|class|H=HD|city|state|country|lat|lon|power kW|HAAT m
+# WXL93 is the Worcester, MA transmitter on WX1 (162.550 MHz).
+@16255
+WXL93|FM|A||Worcester|MA|US|42.2626|-71.8018|1|100

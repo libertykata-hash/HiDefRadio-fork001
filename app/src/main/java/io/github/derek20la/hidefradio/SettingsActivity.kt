@@ -114,6 +114,12 @@ class SettingsActivity : AppCompatActivity() {
 
         override fun onCreatePreferences(savedInstanceState: Bundle?, rootKey: String?) {
             setPreferencesFromResource(R.xml.settings, rootKey)
+            updateBandEntries()
+            // 96: choosing a band can show or hide the weather option.
+            findPreference<ListPreference>(Settings.KEY_BAND)?.setOnPreferenceChangeListener { _, _ ->
+                updateBandEntries()
+                true
+            }
 
             // Gain choices: "Auto (recommended)", "0.0 dB", "0.9 dB" ... "49.6 dB".
             // The saved value is "auto" or the gain in tenths of a dB ("197").
@@ -217,6 +223,7 @@ class SettingsActivity : AppCompatActivity() {
         /** Back on this screen: the numbers may have changed (a new logo arrived). */
         override fun onResume() {
             super.onResume()
+            updateBandEntries()
             updateClearSummary()
             updateFavoritesSummary()
             updateFolderSummary()                 // 1.3: the folder may have been chosen on the main screen
@@ -332,6 +339,20 @@ class SettingsActivity : AppCompatActivity() {
             findPreference<Preference>(Settings.KEY_REC_FOLDER)?.summary =
                 if (name == null) getString(R.string.setting_rec_folder_none)
                 else getString(R.string.setting_rec_folder_summary, name)
+        }
+
+        /** 96: the weather band is an Americas option - hide it from the other regions. */
+        private fun updateBandEntries() {
+            val pref = findPreference<ListPreference>(Settings.KEY_BAND) ?: return
+            val current = FmBand.fromKey(Settings.prefs(requireContext()).getString(Settings.KEY_BAND, null))
+            val names = resources.getStringArray(R.array.band_names)
+            val keys = resources.getStringArray(R.array.band_keys)
+            val keep = keys.indices.filter { i ->
+                val band = FmBand.fromKey(keys[i])
+                band != FmBand.WEATHER || current == FmBand.AMERICAS || current == FmBand.WEATHER
+            }
+            pref.entries = keep.map { names[it] as CharSequence }.toTypedArray()
+            pref.entryValues = keep.map { keys[it] as CharSequence }.toTypedArray()
         }
 
         /** 1.3: a folder came back from the picker - keep it (Android must allow it for good). */

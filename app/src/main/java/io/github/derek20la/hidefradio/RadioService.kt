@@ -675,8 +675,13 @@ class RadioService : Service() {
                 engine.execute { RadioEngine.setAmDeemphasisNative(on) }
             }
             Settings.KEY_BAND -> if (radioOn) {
-                val us = Settings.deemphasisUs(this)
-                engine.execute { RadioEngine.setDeemphasisNative(us) }
+                val band = Settings.band(this)
+                engine.execute { RadioEngine.setDeemphasisNative(band.deemphasisUs) }
+                // 96: if the radio is already on a weather frequency, make sure it is
+                // playing analog (no HD) as soon as the weather band is chosen.
+                if (band == FmBand.WEATHER && FmBand.isWeatherBand(freqHz)) {
+                    engine.execute { RadioEngine.setAudioSourceNative(Settings.SOURCE_ANALOG) }
+                }
             }
         }
     }
@@ -1742,7 +1747,10 @@ class RadioService : Service() {
         val noHd = callSign.isEmpty() && programs().isEmpty()
         if (noHd || (s.otherHd && s.analog)) {
             val rdsName = s.rdsName.ifEmpty { s.hdSameCall }
-            val station = listOf(rdsName, FmBand.bandText(freqHz)).filter { it.isNotBlank() }.joinToString(" ")
+            // 96: the weather band has no HD/RDS, so the transmitter's call is the name.
+            val weather = if (FmBand.isWeatherBand(freqHz)) WeatherStations.callFor(this, freqHz) ?: "" else ""
+            val station = listOf(rdsName, weather, FmBand.bandText(freqHz)).filter { it.isNotBlank() }
+                .joinToString(" ")
             val type = Rds.ptyName(s.rdsPty, Settings.band(this) == FmBand.AMERICAS)
             val album = if (type.isNotEmpty()) "$station · $type" else station
             val (line1, line2) = when {

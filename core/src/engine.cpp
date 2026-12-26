@@ -478,6 +478,8 @@ static std::condition_variable g_audioCv;              // "new audio arrived" si
 //                  good and aligned; HD2+ play live from the HD ring as always
 static const int SOURCE_HD = 0, SOURCE_ANALOG = 1, SOURCE_AUTO = 2;
 static std::atomic<int> g_audioSource{SOURCE_HD};
+static std::atomic<int> g_requestedSource{SOURCE_HD};        // the app's choice, before the weather rule
+static std::atomic<bool> g_weatherBand{false};                   // 96: 162.4-162.55 MHz, analog only
 static fm::Demod g_fm;                                    // only the streaming thread touches it (reset before the thread starts)
 static const size_t FM_RING_FRAMES = 44100 * 4;           // 4 seconds of audio (11b: stereo frames, 2 values each)
 static std::vector<int16_t> g_fmRing(FM_RING_FRAMES * 2);
@@ -765,7 +767,7 @@ static bool demodWanted() { return g_audioSource.load() != SOURCE_HD; }
 // HD (4-5 % on one it decodes). The mirror image of 11d's "Digital only = demodulator off".
 // The streaming thread opens / closes nrsc5 when this changes (onSamples). (Until build 17 AM
 // was HD only and the decoder always ran there; since analog AM it follows the setting like FM.)
-static bool hdWanted() { return g_audioSource.load() != SOURCE_ANALOG; }
+static bool hdWanted() { return !g_weatherBand.load() && g_audioSource.load() != SOURCE_ANALOG; }
 static std::atomic<bool> g_hdOn{false};      // nrsc5 is being fed (for the screen: "HD off")
 static bool g_hdOpenFailed = false;          // streaming thread only: don't retry a failed open every block
 
@@ -2815,8 +2817,16 @@ char *hidef_start_stream(int freqHz, int gainTenthsDb, int hintTenthsDb, int hin
     // setting works there as on FM (until build 17 AM was forced to Digital only here).
     // The stream thread isn't running yet, so plain writes are fine here.
     g_mode = freqHz < AM_BELOW_HZ ? NRSC5_MODE_AM : NRSC5_MODE_FM;
+    // 96: the weather band (162.400-162.550) is analog FM only: no HD decoder and no
+    // RDS decode, and the analog audio plays even if the setting says Digital/Auto.
+    g_weatherBand = freqHz >= 162_400_000 && freqHz <= 162_550_000;
+    // 96: weather plays analog; otherwise the source the app asked for. Taking it from
+    // g_requestedSource (not the current g_audioSource) means a live "digital only"
+    // change made while on weather can't leak into the next, normal tune.
+    g_audioSource = g_weatherBand.load() ? SOURCE_ANALOG : g_requestedSource.load();
     clearAudio();                            // and any old audio
     g_fm.reset();                            // M11: analog demodulator starts fresh (no old station in its filters)
+    g_fm.setWeatherBand(g_weatherBand.load());
     g_fm.setRdsFreqKhz((int)(freqHz / 1000)); // build 37: which PS frame names the station (psstitch.hpp)
     g_am.reset();                            // build 18: the AM one too
     g_fmCarrierDb = -99.0f;
@@ -3374,7 +3384,9 @@ char *hidef_get_signal(void) {
     // rdsPty = program type number (-1 unknown); rdsGroups = groups received.
     {
         rds::Status r;
-        if (g_mode == NRSC5_MODE_FM && demodWanted()) { std::lock_guard<std::mutex> lock(g_rdsMutex); r = g_rds; }
+        const bool rdsOk = !g_weatherBand.load() && g_mode == NRSC5_MODE_FM && demodWanted();
+        if (rdsOk) { std::lock_guard<std::mutex> lock(g_rdsMutex); r = g_rds; }
+        else { r = rds::Status(); r.blerPct = 0; }   // 96: weather = RDS off, not "100 % errors"
         char pi[8] = "";
         if (r.piOk) snprintf(pi, sizeof(pi), "%04X", r.pi);
         snprintf(buf, sizeof(buf), "rdsSync=%d\nrdsBler=%d\nrdsPi=%s\nrdsPsSecs=%d\nrdsPsChanges=%d\nrdsPty=%d\nrdsGroups=%ld\n",
@@ -3401,14 +3413,15 @@ char *hidef_get_signal(void) {
         ident::Status id;
         { std::lock_guard<std::mutex> lock(g_rdsMutex); sameCall = g_sameCall; hdName = g_hdCall; id = g_ident.status(); }
         const bool fm = g_mode == NRSC5_MODE_FM;
-        out += "hdSame=" + std::to_string(fm ? g_sameStation.load() : 0) + "\n";
-        out += "hdSameCall=" + clean(sameCall) + "\n";
-        out += "hdOtherName=" + clean(hdName) + "\n";
-        out += "rdsCallMaybe=" + (fm && demodWanted() ? clean(id.callMaybe) : std::string()) + "\n";
+        const bool rdsOk = !g_weatherBand.load() && fm && demodWanted();
+        out += "hdSame=" + std::to_string(rdsOk ? g_sameStation.load() : 0) + "\n";
+        out += "hdSameCall=" + clean(rdsOk ? sameCall : std::string()) + "\n";
+        out += "hdOtherName=" + clean(rdsOk ? hdName : std::string()) + "\n";
+        out += "rdsCallMaybe=" + (rdsOk ? clean(id.callMaybe) : std::string()) + "\n";
         char own[8] = "";
-        if (fm && id.ownPi >= 0) snprintf(own, sizeof(own), "%04X", id.ownPi);
+        if (rdsOk && id.ownPi >= 0) snprintf(own, sizeof(own), "%04X", id.ownPi);
         out += std::string("hdOwnPi=") + own + "\n";
-        out += "hdContest=" + std::to_string(fm ? g_contest.load() : 0) + "\n";
+        out += "hdContest=" + std::to_string(rdsOk ? g_contest.load() : 0) + "\n";
     }
     // Build 18: analog AM (amdemod.hpp; all -99 / 0 on FM or while the demodulator is off).
     // amLocked = a carrier is there and held; amCarrierDb = its level (dB re full scale);
@@ -3941,7 +3954,12 @@ int hidef_get_audio_buffered(void) {
 // Must run on the engine thread (like every source/program change).
 void hidef_set_audio_source(int source) {
     int wanted = source == SOURCE_ANALOG ? SOURCE_ANALOG : source == SOURCE_AUTO ? SOURCE_AUTO : SOURCE_HD;
-    // (9c forced SOURCE_HD on AM here; since build 18 AM has an analog side, so the setting rules.)
+    // 96: remember the app's choice (hidef_start_stream applies it on the next tune,
+    // where the weather rule can be evaluated without a stale value), then force analog
+    // while the current tune is weather. (9c forced SOURCE_HD on AM here; since build 18
+    // AM has an analog side, so the setting rules otherwise.)
+    g_requestedSource.store(wanted);
+    if (g_weatherBand.load()) wanted = SOURCE_ANALOG;
     int before = g_audioSource.load();
     if (before == wanted) return;
     if (before == SOURCE_HD && g_streaming) {
